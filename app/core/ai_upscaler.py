@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image
 
 from app.config import MAX_OUTPUT_PIXELS
-from app.core.units import Unit, physical_to_pixels, to_inches
+from app.core.units import DEFAULT_SOURCE_DPI, scaled_dimension
 from app.core.upscaler import DimensionError
 
 # Real-ESRGAN model weights are downloaded once to this directory
@@ -65,21 +65,22 @@ def _get_enhancer():
 
 def upscale_ai(
     image_bytes: bytes,
-    width: float,
-    height: float,
-    dpi: int,
-    unit: Unit,
-    keep_aspect_ratio: bool = False,
+    target_dpi: int,
 ) -> Tuple[bytes, str]:
     """
-    Upscale using Real-ESRGAN for detail reconstruction, then resize to exact
-    physical target dimensions at the requested DPI.
+    Upscale using Real-ESRGAN then resize to the exact pixel dimensions
+    implied by the source physical size at target DPI.
     """
-    width_in = to_inches(width, unit)
-    height_in = to_inches(height, unit)
+    img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    original_format = img.format or "PNG"
 
-    target_w = physical_to_pixels(width_in, dpi)
-    target_h = physical_to_pixels(height_in, dpi)
+    source_dpi = int(img.info.get("dpi", (DEFAULT_SOURCE_DPI, DEFAULT_SOURCE_DPI))[0])
+    if source_dpi <= 0:
+        source_dpi = DEFAULT_SOURCE_DPI
+
+    src_w, src_h = img.size
+    target_w = scaled_dimension(src_w, source_dpi, target_dpi)
+    target_h = scaled_dimension(src_h, source_dpi, target_dpi)
 
     if target_w > MAX_OUTPUT_PIXELS or target_h > MAX_OUTPUT_PIXELS:
         raise DimensionError(
@@ -87,32 +88,17 @@ def upscale_ai(
             f"allowed dimension of {MAX_OUTPUT_PIXELS}px per axis."
         )
 
-    img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-    original_format = img.format or "PNG"
-
     enhancer = _get_enhancer()
 
-    # Real-ESRGAN expects a numpy BGR array (OpenCV convention)
     img_np = np.array(img)[:, :, ::-1]  # RGB → BGR
-
     enhanced_bgr, _ = enhancer.enhance(img_np, outscale=4)
+    enhanced = Image.fromarray(enhanced_bgr[:, :, ::-1])  # BGR → RGB
 
-    # Convert BGR → RGB PIL image
-    enhanced = Image.fromarray(enhanced_bgr[:, :, ::-1])
-
-    # Resize to exact target (ESRGAN may produce a slightly different size)
-    if keep_aspect_ratio:
-        src_w, src_h = enhanced.size
-        scale = min(target_w / src_w, target_h / src_h)
-        final = enhanced.resize(
-            (round(src_w * scale), round(src_h * scale)), Image.LANCZOS
-        )
-    else:
-        final = enhanced.resize((target_w, target_h), Image.LANCZOS)
+    final = enhanced.resize((target_w, target_h), Image.LANCZOS)
 
     output = io.BytesIO()
     fmt = (original_format or "PNG").upper()
-    save_kwargs = {"dpi": (dpi, dpi)}
+    save_kwargs = {"dpi": (target_dpi, target_dpi)}
 
     if fmt == "JPEG":
         save_kwargs["quality"] = 95

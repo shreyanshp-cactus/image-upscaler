@@ -24,12 +24,12 @@ async def health() -> HealthResponse:
 @router.post("/upscale")
 async def upscale_image(
     file: UploadFile = File(..., description="Image file to upscale"),
-    width: float = Form(..., description="Target physical width"),
-    height: float = Form(..., description="Target physical height"),
-    unit: Unit = Form(Unit.inch, description="Unit: 'inch' or 'cm'"),
     dpi: int = Form(..., description="Target DPI"),
-    keep_aspect_ratio: bool = Form(False, description="Preserve aspect ratio"),
     mode: UpscaleMode = Form(UpscaleMode.interpolation, description="'interpolation' (fast) or 'ai' (Real-ESRGAN, best quality)"),
+    width: float | None = Form(None, description="Target physical width (interpolation mode only)"),
+    height: float | None = Form(None, description="Target physical height (interpolation mode only)"),
+    unit: Unit = Form(Unit.inch, description="Unit: 'inch' or 'cm' (interpolation mode only)"),
+    keep_aspect_ratio: bool = Form(False, description="Preserve aspect ratio (interpolation mode only)"),
 ) -> Response:
     if file.content_type not in ALLOWED_CONTENT_TYPES:
         raise HTTPException(
@@ -51,19 +51,18 @@ async def upscale_image(
     if not (1 <= dpi <= 1200):
         raise HTTPException(status_code=422, detail="DPI must be between 1 and 1200.")
 
-    if width <= 0 or height <= 0:
-        raise HTTPException(status_code=422, detail="Width and height must be greater than 0.")
+    if mode == UpscaleMode.interpolation:
+        if width is None or height is None:
+            raise HTTPException(status_code=422, detail="width and height are required for interpolation mode.")
+        if width <= 0 or height <= 0:
+            raise HTTPException(status_code=422, detail="Width and height must be greater than 0.")
 
     try:
         if mode == UpscaleMode.ai:
             from app.core.ai_upscaler import upscale_ai
             output_bytes, media_type = upscale_ai(
                 image_bytes=image_bytes,
-                width=width,
-                height=height,
-                dpi=dpi,
-                unit=unit,
-                keep_aspect_ratio=keep_aspect_ratio,
+                target_dpi=dpi,
             )
         else:
             output_bytes, media_type = upscale(
